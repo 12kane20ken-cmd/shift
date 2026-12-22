@@ -388,6 +388,34 @@
   }
   .mode-bar-exit:hover { background: #FEF3C7; }
 
+  /* 範囲選択バー（選択中のシフト欄をコピー） */
+  .sel-bar {
+    position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+    z-index: 90;
+    background: #111827; color: #F9FAFB;
+    border-radius: 8px; padding: 8px 10px 8px 14px;
+    display: flex; align-items: center; gap: 10px;
+    font-size: 12px; white-space: nowrap;
+    box-shadow: 0 10px 25px rgba(0,0,0,0.25);
+  }
+  .sel-bar.hidden { display: none; }
+  body.has-sel-bar .toast { bottom: 76px; } /* 選択バーと重ならないよう上にずらす */
+  .sel-bar-info { font-weight: 700; }
+  .sel-bar-sub { color: #9CA3AF; font-size: 11px; font-weight: 400; margin-left: 6px; }
+  .sel-bar select {
+    font-size: 11px; padding: 3px 4px;
+    background: #1F2937; color: #F9FAFB;
+    border: 1px solid #4B5563; border-radius: 4px;
+  }
+  .sel-bar-btn {
+    background: #1F2937; color: #F9FAFB;
+    border: 1px solid #4B5563; border-radius: 4px;
+    padding: 4px 10px; font-size: 12px; font-weight: 600;
+  }
+  .sel-bar-btn:hover { background: #374151; }
+  .sel-bar-btn.primary { background: #2563EB; border-color: #2563EB; }
+  .sel-bar-btn.primary:hover { background: #1D4ED8; }
+
   /* Modal */
   .modal-backdrop {
     position: fixed; inset: 0; background: rgba(0,0,0,0.5);
@@ -459,6 +487,7 @@
     font-size: 13px; z-index: 200;
     box-shadow: 0 10px 15px -3px rgba(0,0,0,0.2);
     opacity: 0; transition: opacity 0.2s;
+    pointer-events: none; /* 消えている間も透明なまま残るので、下のセルのクリックを邪魔しない */
   }
   .toast.show { opacity: 1; }
 
@@ -607,6 +636,16 @@
 </div>
 
 <div class="toast" id="toast"></div>
+
+<div class="sel-bar hidden" id="sel-bar">
+  <span class="sel-bar-info"><span id="sel-bar-count"></span><span class="sel-bar-sub" id="sel-bar-font"></span></span>
+  <select id="sel-copy-format" title="コピーする中身">
+    <option value="excel">Excel形式（出勤は空欄・休みは「休」）</option>
+    <option value="screen">画面どおり（出・休・必・研）</option>
+  </select>
+  <button type="button" class="sel-bar-btn primary" id="sel-copy">📋 コピー（Ctrl+C）</button>
+  <button type="button" class="sel-bar-btn" id="sel-clear" title="選択解除（Esc）">✕</button>
+</div>
 
 <div class="loading-overlay hidden" id="loading-overlay">
   <div class="loading-card">
@@ -1153,20 +1192,51 @@ async function showStartupFolderScreen() {
   ov.innerHTML = `
     <div style="background:#fff;border-radius:12px;padding:24px;max-width:440px;width:90%;box-shadow:0 20px 50px rgba(0,0,0,.3);">
       <div style="font-size:16px;font-weight:700;margin-bottom:6px;">共有フォルダの選択</div>
-      <div style="font-size:12px;color:#6B7280;line-height:1.6;margin-bottom:16px;">
+      <div style="font-size:12px;color:#6B7280;line-height:1.6;margin-bottom:12px;">
         シフトデータ（${SHARED_FILE_NAME}）の保存先を選んでください。<br>
         作業中はこのPC内に自動保存され、共有フォルダへは<strong>「保存」ボタン（Ctrl+S）で手動保存</strong>します。
       </div>
+      <div style="font-size:11px;color:#78350F;background:#FFFBEB;border:1px solid #FDE68A;border-radius:6px;padding:8px 10px;line-height:1.6;margin-bottom:14px;">
+        💡 開くのは<strong>「フォルダを選ぶ画面」</strong>です。中の ${SHARED_FILE_NAME} は灰色で選べませんが、それで正常です。
+        ファイルが入っている<strong>フォルダを開いた状態で「フォルダーの選択」</strong>を押し、続けて出る確認は「許可」（ファイルを編集）を押してください。
+      </div>
+      <div id="su-error" style="display:none;font-size:11px;color:#991B1B;background:#FEF2F2;border:1px solid #FECACA;border-radius:6px;padding:8px 10px;line-height:1.6;margin-bottom:14px;"></div>
       <div style="display:flex;flex-direction:column;gap:8px;">
         ${name ? `
         <button id="su-reconnect" class="btn btn-primary" style="width:100%;">📂 前回のフォルダ「${escapeHtml(name)}」に再接続して読み込む</button>
         <button id="su-reconnect-keep" class="btn btn-secondary" style="width:100%;">🔗 再接続のみ（このPCの作業データを保持）</button>` : ''}
         <button id="su-pick" class="btn ${name ? 'btn-secondary' : 'btn-primary'}" style="width:100%;">${name ? '別のフォルダを選ぶ' : '共有フォルダを選ぶ'}</button>
         <button id="su-skip" class="btn btn-secondary" style="width:100%;">フォルダなしで続行（このPCのみ）</button>
+        <button id="su-file" class="btn btn-secondary" style="width:100%;font-size:12px;">📄 フォルダが選べないとき：${SHARED_FILE_NAME} などのファイルを直接開く（このPCに読み込み）</button>
+        <input type="file" id="su-file-input" accept=".json,application/json" style="display:none;">
       </div>
     </div>`;
   document.body.appendChild(ov);
   const close = () => ov.remove();
+  const setBusy = (busy) => ov.querySelectorAll('button').forEach(b => { b.disabled = busy; });
+  const showError = (err) => {
+    const box = document.getElementById('su-error');
+    if (!box) return;
+    const nm = err ? err.name : '';
+    let html;
+    if (nm === 'AbortError') {
+      html = '<strong>フォルダが選ばれませんでした。</strong><br>'
+        + '・キャンセルした場合は、もう一度「' + (name ? '別のフォルダを選ぶ' : '共有フォルダを選ぶ') + '」を押してください<br>'
+        + '・「このフォルダは開けません」と出た場合：ダウンロード・デスクトップ・ドキュメントの直下、ドライブ直下（C:\\ など）、OneDriveの一番上は選べません。中に「シフトデータ」などのフォルダを作って、それを選んでください<br>'
+        + '・確認で「許可」を押さなかった場合も、ここに戻ります';
+    } else if (nm === 'NotAllowedError' || nm === 'SecurityError') {
+      html = '<strong>ブラウザか会社のパソコンの設定で、フォルダへのアクセスが止められています。</strong><br>'
+        + '下の「ファイルを直接開く」か「フォルダなしで続行」を使ってください。'
+        + (err.hint ? '<br>' + escapeHtml(err.hint) : '');
+    } else if (nm === 'NotSupported') {
+      html = '<strong>このブラウザは共有フォルダに対応していません。</strong>Chrome か Edge で開いてください。';
+    } else {
+      html = '<strong>共有フォルダを設定できませんでした。</strong>'
+        + (err ? '<br>' + escapeHtml(err.hint || err.message || err.name || '') : '');
+    }
+    box.innerHTML = html;
+    box.style.display = '';
+  };
 
   if (name) {
     document.getElementById('su-reconnect').addEventListener('click', async () => {
@@ -1178,14 +1248,38 @@ async function showStartupFolderScreen() {
       if (ok) close();
     });
   }
+  // 失敗しても画面を閉じずに、理由と対処をこの画面に出す
   document.getElementById('su-pick').addEventListener('click', async () => {
-    close();
-    const ok = await enableSharedFolder();
-    if (!ok) showToast('⚙設定からいつでも共有フォルダを設定できます');
+    setBusy(true);
+    let ok = false;
+    try {
+      ok = await enableSharedFolder();
+    } catch (e) {
+      console.error('共有フォルダ設定で想定外のエラー:', e);
+      lastSharedFolderError = { name: e.name, message: e.message || '' };
+    } finally {
+      setBusy(false);
+    }
+    if (ok) { close(); return; }
+    showError(lastSharedFolderError);
   });
   document.getElementById('su-skip').addEventListener('click', () => {
     close();
     updateSyncStatus();
+  });
+  // フォルダが選べない環境向け：ファイルを直接読み込む（共有フォルダとは同期しない）
+  const fileInput = document.getElementById('su-file-input');
+  document.getElementById('su-file').addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', async () => {
+    const file = fileInput.files[0];
+    fileInput.value = '';
+    if (!file) return;
+    if (state.staff.length > 0 && !confirm('このPCの作業データを、選んだファイルの内容で上書きします。よろしいですか？')) return;
+    try {
+      await importDataFromJson(file);
+      close();
+      updateSyncStatus();
+    } catch (e) { /* エラーは importDataFromJson がトーストで表示済み */ }
   });
 }
 
@@ -2453,6 +2547,11 @@ function stopDragAutoScroll() {
 function onCellMouseDown(e) {
   if (e.button !== 0) return; // 左クリックのみ
   e.preventDefault();
+  // Ctrl+C で表のコピーになるよう、ほかの場所の文字選択と入力欄のフォーカスを外す
+  const sel = window.getSelection && window.getSelection();
+  if (sel && sel.rangeCount) sel.removeAllRanges();
+  const ae = document.activeElement;
+  if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) ae.blur();
   const cell = e.currentTarget;
   const row = parseInt(cell.dataset.rowIndex);
   const day = parseInt(cell.dataset.day);
@@ -2497,9 +2596,10 @@ function onDocumentMouseUp(e) {
     }
     clearSelection();
   }
-  // 複数セル選択&モードなし → 選択状態保持（Delete待ち）
+  // 複数セル選択&モードなし → 選択状態保持（Delete・コピー待ち）
   dragStart = null;
   dragEnd = null;
+  updateSelBar();
 }
 
 function updateSelectionFromDrag() {
@@ -2524,10 +2624,188 @@ function updateSelectionUI() {
     const el = document.querySelector(`.cell[data-row-index="${row}"][data-day="${day}"]`);
     if (el) el.classList.add('cell-selected');
   });
+  updateSelBar();
 }
 
 function clearSelection() {
   selectedCells.clear();
+  updateSelectionUI();
+}
+
+/* ===== 選択範囲のコピー（Excelに貼り付け用） =====
+ * ドラッグで選んだシフト欄を Ctrl+C（または選択バーの「コピー」）でコピーする。
+ * クリップボードには「書式つきの表（HTML）」と「タブ区切りの文字」を両方入れる。
+ *  - Excel形式：Excel出力と同じ中身（出勤・必須・研修は空欄、休み・希望休は「休」）。
+ *    希望休とICスタッフの休みは赤字、グループ色の塗りもExcel出力と同じ
+ *  - 画面どおり：画面の文字（出・休・必・研）と、画面の文字色・背景色
+ * Excelは書式つきで貼ると罫線も貼った側の書式に置き換わるので、細い罫線を付けておく。 */
+const COPY_FORMAT_KEY = 'shift_copy_format_v1';
+const COPY_FONT = '游ゴシック';
+const COPY_FONT_PT = 11;
+const COPY_BORDER = '.5pt solid windowtext';
+let copyHandled = false;
+
+function getCopyFormat() {
+  try { return localStorage.getItem(COPY_FORMAT_KEY) === 'screen' ? 'screen' : 'excel'; } catch (e) { return 'excel'; }
+}
+function setCopyFormat(v) {
+  try { localStorage.setItem(COPY_FORMAT_KEY, v === 'screen' ? 'screen' : 'excel'); } catch (e) { /* 保存できなくても動作はする */ }
+}
+
+function getSelectionRect() {
+  if (selectedCells.size === 0) return null;
+  let r1 = Infinity, r2 = -Infinity, d1 = Infinity, d2 = -Infinity;
+  selectedCells.forEach(key => {
+    const [r, d] = key.split('_').map(Number);
+    r1 = Math.min(r1, r); r2 = Math.max(r2, r);
+    d1 = Math.min(d1, d); d2 = Math.max(d2, d);
+  });
+  return { r1, r2, d1, d2 };
+}
+
+function updateSelBar() {
+  const bar = document.getElementById('sel-bar');
+  if (!bar) return;
+  const rect = getSelectionRect();
+  // ドラッグ中は出さない（バーがセルに被さって選択が伸びなくなるため。離したら出す）
+  if (!rect || selectedCells.size < 2 || currentMode !== null || isDragging) {
+    bar.classList.add('hidden');
+    document.body.classList.remove('has-sel-bar');
+    return;
+  }
+  let rows = 0;
+  for (let r = rect.r1; r <= rect.r2; r++) if (orderedStaffCache[r]) rows++;
+  document.getElementById('sel-bar-count').textContent = `${rows}人 × ${rect.d2 - rect.d1 + 1}日を選択中`;
+  document.getElementById('sel-bar-font').textContent = `${COPY_FONT} ${COPY_FONT_PT}pt・罫線つき`;
+  document.getElementById('sel-copy-format').value = getCopyFormat();
+  bar.classList.remove('hidden');
+  document.body.classList.add('has-sel-bar');
+}
+
+/* 'rgb(220, 38, 38)' → '#DC2626'（透明は null） */
+function cssColorToHex(c) {
+  const m = String(c || '').match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?\s*\)/);
+  if (!m || (m[4] !== undefined && parseFloat(m[4]) === 0)) return null;
+  return '#' + [m[1], m[2], m[3]].map(v => Number(v).toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+
+function copyCellCss(color, fill, bold) {
+  const css = [
+    `font-family:'${COPY_FONT}'`, 'mso-font-charset:128',
+    `font-size:${COPY_FONT_PT}pt`,
+    `font-weight:${bold ? 700 : 400}`,
+    `color:${color || 'windowtext'}`,
+    'text-align:center', 'vertical-align:middle', 'white-space:nowrap',
+    `border:${COPY_BORDER}`,
+  ];
+  if (fill) css.push(`background:${fill}`, 'mso-pattern:auto none');
+  return css.join(';');
+}
+
+/* 選択範囲 → { html, text, rows, cols } */
+function buildSelectionClipboard(format) {
+  const rect = getSelectionRect();
+  if (!rect) return null;
+  const cellEls = new Map();
+  if (format === 'screen') {
+    document.querySelectorAll('.cell[data-row-index]').forEach(el => cellEls.set(`${el.dataset.rowIndex}_${el.dataset.day}`, el));
+  }
+  const htmlRows = [];
+  const textRows = [];
+  for (let r = rect.r1; r <= rect.r2; r++) {
+    const s = orderedStaffCache[r];
+    if (!s) continue;
+    const group = state.groups.find(g => g.id === s.groupId);
+    const groupFill = group && XLSX_GROUP_FILL[group.color] ? '#' + XLSX_GROUP_FILL[group.color].slice(2) : null;
+    let tr = '<tr>';
+    const texts = [];
+    for (let d = rect.d1; d <= rect.d2; d++) {
+      const t = getShift(s.id, d);
+      const def = SHIFT_TYPES[t] || SHIFT_TYPES[''];
+      let text, color, fill, bold;
+      if (format === 'screen') {
+        const el = cellEls.get(`${r}_${d}`);
+        const cs = el ? getComputedStyle(el) : null;
+        text = def.text || '';
+        color = cs ? cssColorToHex(cs.color) : null;
+        fill = cs ? (cssColorToHex(cs.backgroundColor) || cssColorToHex(getComputedStyle(el.parentElement).backgroundColor)) : null;
+        if (fill === '#FFFFFF') fill = null;
+        bold = cs ? parseInt(cs.fontWeight, 10) >= 600 : false;
+      } else {
+        // Excel出力と同じ規則：希望休は赤字・ICスタッフは休みの種類を問わず赤字・グループ色の塗り
+        text = def.excel || '';
+        color = (t === 'holiday' || (s.category === 'ICスタッフ' && def.countAsHoliday)) ? '#FF0000' : null;
+        fill = groupFill;
+        bold = false;
+      }
+      tr += `<td style="${escapeHtml(copyCellCss(color, fill, bold))}">${escapeHtml(text)}</td>`;
+      texts.push(text);
+    }
+    htmlRows.push(tr + '</tr>');
+    textRows.push(texts.join('\t'));
+  }
+  if (htmlRows.length === 0) return null;
+  const html = '<meta charset="utf-8"><table border="0" cellpadding="0" cellspacing="0" style="border-collapse:collapse">'
+    + htmlRows.join('') + '</table>';
+  return { html, text: textRows.join('\r\n'), rows: htmlRows.length, cols: rect.d2 - rect.d1 + 1 };
+}
+
+function showCopiedToast(data) {
+  showToast(`📋 ${data.rows}人 × ${data.cols}日をコピーしました。Excelで貼り付けたい左上のセルを選んで Ctrl+V`, 4000);
+}
+
+/* 入力欄の文字選択や、表以外の文字選択があるときは、ふつうのコピーに任せる */
+function nativeCopyWanted(e) {
+  const t = e.target;
+  if (t && /^(INPUT|TEXTAREA)$/.test(t.tagName)) {
+    let a = null, b = null;
+    try { a = t.selectionStart; b = t.selectionEnd; } catch (err) { return true; }
+    if (a == null || a !== b) return true; // 数値欄など選択位置を持たない入力欄／文字を選んでいる入力欄
+  }
+  const sel = window.getSelection && window.getSelection();
+  return !!(sel && !sel.isCollapsed && sel.toString().trim() !== '');
+}
+
+function onDocumentCopy(e) {
+  if (selectedCells.size < 2 || currentMode !== null) return;
+  if (!document.getElementById('modal-backdrop').classList.contains('hidden')) return;
+  if (nativeCopyWanted(e) || !e.clipboardData) return;
+  const data = buildSelectionClipboard(getCopyFormat());
+  if (!data) return;
+  e.preventDefault();
+  e.clipboardData.setData('text/plain', data.text);
+  e.clipboardData.setData('text/html', data.html);
+  copyHandled = true;
+  showCopiedToast(data);
+}
+
+/* 選択バーの「コピー」ボタン */
+async function copySelectionToClipboard() {
+  copyHandled = false;
+  try { document.execCommand('copy'); } catch (e) { /* 下の方法で試す */ }
+  if (copyHandled) return;
+  const data = buildSelectionClipboard(getCopyFormat());
+  if (!data) return;
+  try {
+    if (!navigator.clipboard || typeof ClipboardItem === 'undefined') throw new Error('Clipboard API 未対応');
+    await navigator.clipboard.write([new ClipboardItem({
+      'text/html': new Blob([data.html], { type: 'text/html' }),
+      'text/plain': new Blob([data.text], { type: 'text/plain' }),
+    })]);
+    showCopiedToast(data);
+  } catch (e) {
+    console.error('コピー失敗:', e);
+    showToast('コピーできませんでした。表をドラッグで選び直してから Ctrl+C を押してください', 4000);
+  }
+}
+
+/* Ctrl+A：今月のシフト欄をぜんぶ選択 */
+function selectAllShiftCells() {
+  const days = daysInMonth(state.currentMonth);
+  selectedCells.clear();
+  orderedStaffCache.forEach((s, r) => {
+    for (let d = 1; d <= days; d++) selectedCells.add(`${r}_${d}`);
+  });
   updateSelectionUI();
 }
 
@@ -5668,6 +5946,12 @@ async function init() {
   // ドラッグ選択の終了（ドキュメント全体）
   document.addEventListener('mouseup', onDocumentMouseUp);
 
+  // 選択範囲のコピー（Ctrl+C／選択バー）
+  document.addEventListener('copy', onDocumentCopy);
+  document.getElementById('sel-copy').addEventListener('click', copySelectionToClipboard);
+  document.getElementById('sel-clear').addEventListener('click', clearSelection);
+  document.getElementById('sel-copy-format').addEventListener('change', (e) => setCopyFormat(e.target.value));
+
   // キーボード
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
@@ -5676,27 +5960,47 @@ async function init() {
       return;
     }
     if (e.key === 'Escape') {
-      // モード解除 → 選択クリア → モーダル → ピッカーの順で処理
+      // ダイアログ → モード解除 → 選択クリア → ピッカーの順で処理
+      if (!document.getElementById('modal-backdrop').classList.contains('hidden')) { closeModal(); return; }
       if (currentMode !== null) { setMode(null); return; }
       if (selectedCells.size > 0) { clearSelection(); return; }
       closeModal();
       document.querySelectorAll('.cell-picker').forEach(p => p.remove());
+    } else if ((e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A')) {
+      // Ctrl+A：今月のシフト欄をぜんぶ選択（入力中・入力モード中・ダイアログ表示中はふつうの動作）
+      const tag = (e.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (currentMode !== null || orderedStaffCache.length === 0) return;
+      if (!document.getElementById('modal-backdrop').classList.contains('hidden')) return;
+      if (document.getElementById('startup-overlay')) return;
+      e.preventDefault();
+      selectAllShiftCells();
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedCells.size > 0) {
       // テキスト入力中なら無視
       const tag = (e.target.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (!document.getElementById('modal-backdrop').classList.contains('hidden')) return;
       e.preventDefault();
-      selectedCells.forEach(key => {
-        const [row, day] = key.split('_').map(Number);
-        const staff = orderedStaffCache[row];
-        if (!staff) return;
-        setShift(staff.id, day, '');
-      });
-      saveState();
-      clearSelection();
-      renderCalendar();
-      checkAndRenderViolations();
-      showToast('選択範囲を消去しました');
+      const keys = Array.from(selectedCells); // 確認中に選択が変わっても、確認した範囲を消す
+      const eraseSelection = () => {
+        keys.forEach(key => {
+          const [row, day] = key.split('_').map(Number);
+          const staff = orderedStaffCache[row];
+          if (!staff) return;
+          setShift(staff.id, day, '');
+        });
+        saveState();
+        clearSelection();
+        renderCalendar();
+        checkAndRenderViolations();
+        showToast('選択範囲を消去しました');
+      };
+      // 広い範囲（Ctrl+A など）は押し間違いで消えないよう確認する
+      if (keys.length > 31) {
+        confirmDialog(`選択中の ${keys.length}マスのシフトを消去しますか？\n（希望休・必須出勤も消えます）`, eraseSelection);
+      } else {
+        eraseSelection();
+      }
     }
   });
 
