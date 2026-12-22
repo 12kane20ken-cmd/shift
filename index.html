@@ -1192,51 +1192,20 @@ async function showStartupFolderScreen() {
   ov.innerHTML = `
     <div style="background:#fff;border-radius:12px;padding:24px;max-width:440px;width:90%;box-shadow:0 20px 50px rgba(0,0,0,.3);">
       <div style="font-size:16px;font-weight:700;margin-bottom:6px;">共有フォルダの選択</div>
-      <div style="font-size:12px;color:#6B7280;line-height:1.6;margin-bottom:12px;">
+      <div style="font-size:12px;color:#6B7280;line-height:1.6;margin-bottom:16px;">
         シフトデータ（${SHARED_FILE_NAME}）の保存先を選んでください。<br>
         作業中はこのPC内に自動保存され、共有フォルダへは<strong>「保存」ボタン（Ctrl+S）で手動保存</strong>します。
       </div>
-      <div style="font-size:11px;color:#78350F;background:#FFFBEB;border:1px solid #FDE68A;border-radius:6px;padding:8px 10px;line-height:1.6;margin-bottom:14px;">
-        💡 開くのは<strong>「フォルダを選ぶ画面」</strong>です。中の ${SHARED_FILE_NAME} は灰色で選べませんが、それで正常です。
-        ファイルが入っている<strong>フォルダを開いた状態で「フォルダーの選択」</strong>を押し、続けて出る確認は「許可」（ファイルを編集）を押してください。
-      </div>
-      <div id="su-error" style="display:none;font-size:11px;color:#991B1B;background:#FEF2F2;border:1px solid #FECACA;border-radius:6px;padding:8px 10px;line-height:1.6;margin-bottom:14px;"></div>
       <div style="display:flex;flex-direction:column;gap:8px;">
         ${name ? `
         <button id="su-reconnect" class="btn btn-primary" style="width:100%;">📂 前回のフォルダ「${escapeHtml(name)}」に再接続して読み込む</button>
         <button id="su-reconnect-keep" class="btn btn-secondary" style="width:100%;">🔗 再接続のみ（このPCの作業データを保持）</button>` : ''}
         <button id="su-pick" class="btn ${name ? 'btn-secondary' : 'btn-primary'}" style="width:100%;">${name ? '別のフォルダを選ぶ' : '共有フォルダを選ぶ'}</button>
         <button id="su-skip" class="btn btn-secondary" style="width:100%;">フォルダなしで続行（このPCのみ）</button>
-        <button id="su-file" class="btn btn-secondary" style="width:100%;font-size:12px;">📄 フォルダが選べないとき：${SHARED_FILE_NAME} などのファイルを直接開く（このPCに読み込み）</button>
-        <input type="file" id="su-file-input" accept=".json,application/json" style="display:none;">
       </div>
     </div>`;
   document.body.appendChild(ov);
   const close = () => ov.remove();
-  const setBusy = (busy) => ov.querySelectorAll('button').forEach(b => { b.disabled = busy; });
-  const showError = (err) => {
-    const box = document.getElementById('su-error');
-    if (!box) return;
-    const nm = err ? err.name : '';
-    let html;
-    if (nm === 'AbortError') {
-      html = '<strong>フォルダが選ばれませんでした。</strong><br>'
-        + '・キャンセルした場合は、もう一度「' + (name ? '別のフォルダを選ぶ' : '共有フォルダを選ぶ') + '」を押してください<br>'
-        + '・「このフォルダは開けません」と出た場合：ダウンロード・デスクトップ・ドキュメントの直下、ドライブ直下（C:\\ など）、OneDriveの一番上は選べません。中に「シフトデータ」などのフォルダを作って、それを選んでください<br>'
-        + '・確認で「許可」を押さなかった場合も、ここに戻ります';
-    } else if (nm === 'NotAllowedError' || nm === 'SecurityError') {
-      html = '<strong>ブラウザか会社のパソコンの設定で、フォルダへのアクセスが止められています。</strong><br>'
-        + '下の「ファイルを直接開く」か「フォルダなしで続行」を使ってください。'
-        + (err.hint ? '<br>' + escapeHtml(err.hint) : '');
-    } else if (nm === 'NotSupported') {
-      html = '<strong>このブラウザは共有フォルダに対応していません。</strong>Chrome か Edge で開いてください。';
-    } else {
-      html = '<strong>共有フォルダを設定できませんでした。</strong>'
-        + (err ? '<br>' + escapeHtml(err.hint || err.message || err.name || '') : '');
-    }
-    box.innerHTML = html;
-    box.style.display = '';
-  };
 
   if (name) {
     document.getElementById('su-reconnect').addEventListener('click', async () => {
@@ -1248,38 +1217,14 @@ async function showStartupFolderScreen() {
       if (ok) close();
     });
   }
-  // 失敗しても画面を閉じずに、理由と対処をこの画面に出す
   document.getElementById('su-pick').addEventListener('click', async () => {
-    setBusy(true);
-    let ok = false;
-    try {
-      ok = await enableSharedFolder();
-    } catch (e) {
-      console.error('共有フォルダ設定で想定外のエラー:', e);
-      lastSharedFolderError = { name: e.name, message: e.message || '' };
-    } finally {
-      setBusy(false);
-    }
-    if (ok) { close(); return; }
-    showError(lastSharedFolderError);
+    close();
+    const ok = await enableSharedFolder();
+    if (!ok) showToast('⚙設定からいつでも共有フォルダを設定できます');
   });
   document.getElementById('su-skip').addEventListener('click', () => {
     close();
     updateSyncStatus();
-  });
-  // フォルダが選べない環境向け：ファイルを直接読み込む（共有フォルダとは同期しない）
-  const fileInput = document.getElementById('su-file-input');
-  document.getElementById('su-file').addEventListener('click', () => fileInput.click());
-  fileInput.addEventListener('change', async () => {
-    const file = fileInput.files[0];
-    fileInput.value = '';
-    if (!file) return;
-    if (state.staff.length > 0 && !confirm('このPCの作業データを、選んだファイルの内容で上書きします。よろしいですか？')) return;
-    try {
-      await importDataFromJson(file);
-      close();
-      updateSyncStatus();
-    } catch (e) { /* エラーは importDataFromJson がトーストで表示済み */ }
   });
 }
 
