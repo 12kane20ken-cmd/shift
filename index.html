@@ -687,7 +687,7 @@ let orderedStaffCache = [];      // カレンダー描画順のスタッフ配�
 /* 外部スタッフ = うちの部署以外の人。シフト表には出すが、
  * 出勤人数・社員数・時間帯カバレッジ・違反判定・自動生成の対象外（参考行） */
 const EXTERNAL_CATEGORY = '外部スタッフ';
-const CATEGORIES = ['社員', 'パート・派遣', 'ICスタッフ', EXTERNAL_CATEGORY];
+const CATEGORIES = ['社員', 'パート・派遣', '技能実習生', 'ICスタッフ', EXTERNAL_CATEGORY];
 const INTERNAL_CATEGORIES = CATEGORIES.filter(c => c !== EXTERNAL_CATEGORY);
 const GROUP_COLORS = ['a', 'b', 'c', 'd']; // 最大4グループ
 
@@ -2583,11 +2583,18 @@ function clearSelection() {
  *  - Excel形式：Excel出力と同じ中身（出勤・必須・研修は空欄、休み・希望休は「休」）。
  *    希望休とICスタッフの休みは赤字、グループ色の塗りもExcel出力と同じ
  *  - 画面どおり：画面の文字（出・休・必・研）と、画面の文字色・背景色
- * Excelは書式つきで貼ると罫線も貼った側の書式に置き換わるので、細い罫線を付けておく。 */
+ * Excelにふつうに Ctrl+V すると罫線も貼った側のものに置き換わるので、提出用の表と同じ罫線を付けて渡す。
+ * 線の位置は行番号ではなく決まりで出す（人数が増減しても太線がずれない）：
+ *  - 黒の太線（横）：社員の上3人の下、各属性の最後の人の下（ICスタッフの一番下を含む）
+ *  - 二重線（縦）　：土曜と日曜の間
+ *  - それ以外　　　：グレーの細線（薄い灰色、背景2、黒+基本色25%） */
 const COPY_FORMAT_KEY = 'shift_copy_format_v1';
 const COPY_FONT = '游ゴシック';
 const COPY_FONT_PT = 11;
-const COPY_BORDER = '.5pt solid windowtext';
+const COPY_TOP_EMPLOYEES = 3; // 社員のうち、下に太線を引く上の人数
+const COPY_LINE_THIN = '.5pt solid #AEAAAA';
+const COPY_LINE_THICK = '1.0pt solid windowtext'; // Excelの線の一覧で2番目に太い実線（中太）
+const COPY_LINE_WEEKEND = '2.0pt double #AEAAAA';
 let copyHandled = false;
 
 function getCopyFormat() {
@@ -2621,7 +2628,7 @@ function updateSelBar() {
   let rows = 0;
   for (let r = rect.r1; r <= rect.r2; r++) if (orderedStaffCache[r]) rows++;
   document.getElementById('sel-bar-count').textContent = `${rows}人 × ${rect.d2 - rect.d1 + 1}日を選択中`;
-  document.getElementById('sel-bar-font').textContent = `${COPY_FONT} ${COPY_FONT_PT}pt・罫線つき`;
+  document.getElementById('sel-bar-font').textContent = `${COPY_FONT} ${COPY_FONT_PT}pt・提出用の罫線つき`;
   document.getElementById('sel-copy-format').value = getCopyFormat();
   bar.classList.remove('hidden');
   document.body.classList.add('has-sel-bar');
@@ -2634,14 +2641,37 @@ function cssColorToHex(c) {
   return '#' + [m[1], m[2], m[3]].map(v => Number(v).toString(16).padStart(2, '0')).join('').toUpperCase();
 }
 
-function copyCellCss(color, fill, bold) {
+/* r 行目の人の下に太線を引くか */
+function copyThickBelow(r) {
+  const s = orderedStaffCache[r];
+  if (!s || isExternalStaff(s)) return false;
+  const next = orderedStaffCache[r + 1];
+  if (!next || next.category !== s.category) return true;
+  return s.category === '社員' && r === COPY_TOP_EMPLOYEES - 1; // 社員は必ず先頭の属性
+}
+
+/* r 行目・d 日のマスの罫線（上・右・下・左） */
+function copyCellBorders(r, d) {
+  const ym = state.currentMonth;
+  const dow = dayOfWeek(ym, d);
+  const thin = COPY_LINE_THIN;
+  return {
+    top: copyThickBelow(r - 1) ? COPY_LINE_THICK : thin,
+    right: dow === 6 && d < daysInMonth(ym) ? COPY_LINE_WEEKEND : thin,
+    bottom: copyThickBelow(r) ? COPY_LINE_THICK : thin,
+    left: dow === 0 && d > 1 ? COPY_LINE_WEEKEND : thin,
+  };
+}
+
+function copyCellCss(color, fill, bold, borders) {
   const css = [
     `font-family:'${COPY_FONT}'`, 'mso-font-charset:128',
     `font-size:${COPY_FONT_PT}pt`,
     `font-weight:${bold ? 700 : 400}`,
     `color:${color || 'windowtext'}`,
     'text-align:center', 'vertical-align:middle', 'white-space:nowrap',
-    `border:${COPY_BORDER}`,
+    `border-top:${borders.top}`, `border-right:${borders.right}`,
+    `border-bottom:${borders.bottom}`, `border-left:${borders.left}`,
   ];
   if (fill) css.push(`background:${fill}`, 'mso-pattern:auto none');
   return css.join(';');
@@ -2683,7 +2713,7 @@ function buildSelectionClipboard(format) {
         fill = groupFill;
         bold = false;
       }
-      tr += `<td style="${escapeHtml(copyCellCss(color, fill, bold))}">${escapeHtml(text)}</td>`;
+      tr += `<td style="${escapeHtml(copyCellCss(color, fill, bold, copyCellBorders(r, d)))}">${escapeHtml(text)}</td>`;
       texts.push(text);
     }
     htmlRows.push(tr + '</tr>');
@@ -2696,7 +2726,7 @@ function buildSelectionClipboard(format) {
 }
 
 function showCopiedToast(data) {
-  showToast(`📋 ${data.rows}人 × ${data.cols}日をコピーしました。Excelで貼り付けたい左上のセルを選んで Ctrl+V`, 4000);
+  showToast(`📋 ${data.rows}人 × ${data.cols}日をコピーしました。Excelで貼り付けたい左上のセルを選んで Ctrl+V（貼り付けのオプションは変えなくてOK）`, 5000);
 }
 
 /* 入力欄の文字選択や、表以外の文字選択があるときは、ふつうのコピーに任せる */
