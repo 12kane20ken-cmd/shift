@@ -4321,13 +4321,22 @@ function createXlsxStyleEditor(stylesXml) {
     return newIdx;
   }
 
-  // 前月の出力で付けた色（グループ色の塗り・赤字）を外した素のスタイルidxを返す
+  // 前月の色（グループ色の塗り・文字色）を外した素のスタイルidxを返す
   const OUR_FILLS = new Set(Object.values(XLSX_GROUP_FILL));
   const cleanCache = {};
   function rgbIn(elem, tag) {
     if (!elem) return null;
     const m = elem.match(new RegExp('<' + tag + '\\b[^>]*\\brgb="([0-9A-Fa-f]{8})"'));
     return m ? m[1].toUpperCase() : null;
+  }
+  // 黒（自動・テーマの文字色を含む）以外の文字色が付いているか。
+  // 赤の書き方は rgb / indexed / theme と何通りもあり、濃い赤なども使われるので、特定の赤だけを見ない
+  function hasFontColor(font) {
+    const m = font.match(/<color\b[^>]*>/);
+    if (!m) return false;
+    const c = m[0];
+    return !(/\bauto="(?:1|true)"/.test(c) || /\brgb="(?:FF|00)000000"/i.test(c)
+      || /\bindexed="(?:0|8|64)"/.test(c) || (/\btheme="1"/.test(c) && !/\btint="/.test(c)));
   }
   function clean(origIdx, opt) {
     const key = origIdx + '|' + (opt.fill ? 1 : 0) + (opt.font ? 1 : 0);
@@ -4345,7 +4354,7 @@ function createXlsxStyleEditor(stylesXml) {
     if (opt.font) {
       const fm = xf.match(/fontId="(\d+)"/);
       const font = fm ? getElem('fonts', 'font', parseInt(fm[1])) : null;
-      if (font && rgbIn(font, 'color') === XLSX_RED) {
+      if (font && hasFontColor(font)) {
         const plain = font.replace(/<color\b[^>]*\/>/g, '');
         const nid = appendChild('fonts', 'font', plain);
         xf = xf.replace(/fontId="\d+"/, 'fontId="' + nid + '"');
@@ -4628,12 +4637,15 @@ function xlsxApplyRowOpToSheet(sheetXml, op, ctx) {
 }
 
 /* 行を挿入し、挿入した行は「挿入位置にあった行（=スタッフ欄の最終行）」の書式・行内数式を複製する */
-function xlsxInsertRowsAndClone(sheetXml, at, n, ctx) {
+function xlsxInsertRowsAndClone(sheetXml, at, n, ctx, protoRow) {
   const op = { type: 'insert', at, n };
   let xml = xlsxApplyRowOpToSheet(sheetXml, op, ctx);
-  const protoR = at + n; // 元の at 行は押し下げられてここにある
-  const rowRe = new RegExp('<row\\b[^>]*?\\br="' + protoR + '"[^>]*?(?:\\/>|>[\\s\\S]*?<\\/row>)');
-  const pm = xml.match(rowRe);
+  const findRow = (r) => xml.match(new RegExp('<row\\b[^>]*?\\br="' + r + '"[^>]*?(?:\\/>|>[\\s\\S]*?<\\/row>)'));
+  const nextM = findRow(at + n); // 元の at 行は押し下げられてここにある
+  // 雛形にする行：at より上の protoRow（指定があり実在するとき）、無ければ元の at 行
+  const upper = protoRow != null && protoRow < at ? findRow(protoRow) : null;
+  const protoR = upper ? protoRow : at + n;
+  const pm = upper || nextM;
 
   let clones = '';
   for (let i = 0; i < n; i++) {
@@ -4654,7 +4666,8 @@ function xlsxInsertRowsAndClone(sheetXml, at, n, ctx) {
     });
     clones += rx;
   }
-  if (pm) xml = xml.replace(pm[0], () => clones + pm[0]);
+  if (nextM) xml = xml.replace(nextM[0], () => clones + nextM[0]);
+  else if (upper) xml = xml.replace(upper[0], () => upper[0] + clones);
   else xml = xml.replace('</sheetData>', () => clones + '</sheetData>');
 
   // 雛形行の中だけで閉じた横結合（例: B25:C25）は新しい行にも作る
@@ -5138,12 +5151,15 @@ function xlsxTransformPackage(inFiles, p) {
   if (templateRows > 0 && target > templateRows) {
     added = target - templateRows;
     const at = layout.startRow + templateRows - 1; // スタッフ欄の最終行の位置に挿入 → 合計式の範囲も広がる
+    const proto = templateRows >= 3 ? at - 1 : null; // 書式は途中の行から写す（最終行の下線を途中に増やさない）
     files[sheetPath] = sheetXml;
     xlsxApplyRowOpToPackage(files, sheetPath, { type: 'insert', at, n: added }, ctx);
-    sheetXml = xlsxInsertRowsAndClone(files[sheetPath], at, added, ctx);
+    sheetXml = xlsxInsertRowsAndClone(files[sheetPath], at, added, ctx, proto);
   } else if (templateRows > 0 && target < templateRows) {
     deleted = templateRows - target;
-    const op = { type: 'delete', from: layout.startRow + target, to: layout.startRow + templateRows - 1 };
+    // 最終行は残して、その上の行を削る（スタッフ欄の下の罫線を消さない）
+    const keepLast = target >= 2 ? 1 : 0;
+    const op = { type: 'delete', from: layout.startRow + target - keepLast, to: layout.startRow + templateRows - 1 - keepLast };
     files[sheetPath] = sheetXml;
     xlsxApplyRowOpToPackage(files, sheetPath, op, ctx);
     sheetXml = xlsxApplyRowOpToSheet(files[sheetPath], op, ctx);
